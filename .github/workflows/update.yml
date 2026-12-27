@@ -1,0 +1,60 @@
+name: Publish verified proxies
+
+on:
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'nzx0q/UvlProxy-List' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: nzx0q/UvlProxy-Build
+          ref: main
+          ssh-key: ${{ secrets.BUILD_READ_KEY }}
+          persist-credentials: false
+          path: runtime
+      - name: Verify published proxy feeds
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          cp runtime/config.toml "$work/config.toml"
+          runtime/uvl-proxy --config "$work/config.toml" > /dev/null 2> "$work/diagnostics"
+          count=0
+          for protocol in http https socks4 socks4a socks5 socks5h; do
+            file="$protocol.txt"
+            cp "$work/$file" "$file"
+            count=$((count + $(wc -l < "$file")))
+            git add -- "$file"
+          done
+          test "$count" -gt 0
+          echo "Verified proxies: $count" >> "$GITHUB_STEP_SUMMARY"
+      - name: Publish lists
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if git diff --cached --quiet; then
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Update verified proxies"
+          gh auth setup-git
+          git push origin HEAD:main
